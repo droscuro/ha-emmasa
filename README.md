@@ -1,7 +1,7 @@
 # EMMASA (Portal Ciudadano) para Home Assistant
 
-[![Open your Home Assistant instance and open a repository in the Marketplace.](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=alejandrojara&repository=ha-emmasa&category=integration)
-[![Open your Home Assistant instance and open a repository inside the Home Assistant Community Store.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=alejandrojara&repository=ha-emmasa&category=integration)
+[![Open your Home Assistant instance and open a repository in the Marketplace.](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=droscuro&repository=ha-emmasa&category=integration)
+[![Open your Home Assistant instance and open a repository inside the Home Assistant Community Store.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=droscuro&repository=ha-emmasa&category=integration)
 [![Open your Home Assistant instance and start setting up a new integration.](https://my.home-assistant.io/badges/config_flow_start.svg)](https://my.home-assistant.io/redirect/config_flow_start/?domain=emmasa)
 
 > [!CAUTION]
@@ -40,7 +40,7 @@ Desde **Home Assistant 2026.11**, HACS ha sido sustituido por el **Home Assistan
    - Abre **Ajustes → Marketplace** en Home Assistant (solo administradores; acepta el aviso de contenido comunitario la primera vez).
    - Selecciona **Añadir desde enlace** (*Add from link*) e introduce:
      ```text
-     https://github.com/alejandrojara/ha-emmasa
+     https://github.com/droscuro/ha-emmasa
      ```
    - *(Requisito de Home Assistant Marketplace: para repositorios personalizados fuera del catálogo por defecto, Home Assistant pedirá vincular una cuenta gratuita de GitHub solo con permisos de lectura pública).*
 2. Pulsa **Instalar**.
@@ -52,7 +52,7 @@ Desde **Home Assistant 2026.11**, HACS ha sido sustituido por el **Home Assistan
 ### Opción 2: HACS clásico (Home Assistant 2026.10)
 
 1. Abre **HACS → Integraciones → ⋮ → Repositorios personalizados**.
-2. Añade `https://github.com/alejandrojara/ha-emmasa` con categoría **Integración**.
+2. Añade `https://github.com/droscuro/ha-emmasa` con categoría **Integración**.
 3. Descarga **EMMASA (Portal Ciudadano)** y **reinicia Home Assistant**.
 4. Ve a **Ajustes → Dispositivos y servicios → Añadir integración → EMMASA (Portal Ciudadano)**.
 
