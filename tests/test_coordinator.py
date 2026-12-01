@@ -106,6 +106,29 @@ async def test_coordinator_backfill_incremental_and_idempotent(
     assert inc_stats[0]["sum"] == 0.07
 
 
+def _build_recent_snapshot(
+    sample_contract: ContractInfo,
+    sample_snapshot: ContractSnapshot,
+) -> ContractSnapshot:
+    """Return a snapshot with hourly readings anchored 6 hours before current UTC hour."""
+    base_ts = datetime.now(UTC).replace(minute=0, second=0, microsecond=0) - timedelta(hours=6)
+    readings = tuple(
+        HourlyReading(timestamp_utc=base_ts + timedelta(hours=idx), volume_m3=reading.volume_m3)
+        for idx, reading in enumerate(sample_snapshot.hourly_readings)
+    )
+    return ContractSnapshot(
+        contract=sample_contract,
+        hourly_readings=readings,
+        latest_meter_reading=sample_snapshot.latest_meter_reading,
+        current_period_consumption=sample_snapshot.current_period_consumption,
+        yesterday_consumption_liters=sample_snapshot.yesterday_consumption_liters,
+        latest_billed_consumption=sample_snapshot.latest_billed_consumption,
+        latest_invoice=sample_snapshot.latest_invoice,
+        alerts=sample_snapshot.alerts,
+        last_reading_timestamp_utc=readings[-1].timestamp_utc,
+    )
+
+
 async def test_coordinator_retroactive_backfill_on_options_increase(
     hass: HomeAssistant,
     mock_config_entry: MockConfigEntry,
@@ -116,6 +139,8 @@ async def test_coordinator_retroactive_backfill_on_options_increase(
 ) -> None:
     """Increasing backfill_days retroactively prepends older hours and shifts existing sums."""
     mock_config_entry.add_to_hass(hass)
+    recent_snapshot = _build_recent_snapshot(sample_contract, sample_snapshot)
+    mock_emmasa_client.async_fetch_contract_snapshot.return_value = recent_snapshot
 
     # 1. Initial sync with default 30 days imports T0..T2 (sums: 0.004, 0.048, 0.055)
     coord_initial = EmmasaDataUpdateCoordinator(hass, mock_config_entry, mock_emmasa_client)
@@ -127,8 +152,8 @@ async def test_coordinator_retroactive_backfill_on_options_increase(
         mock_config_entry,
         options={CONF_SCAN_INTERVAL_HOURS: 8, CONF_BACKFILL_DAYS: 90},
     )
-    first_ts = sample_snapshot.hourly_readings[0].timestamp_utc
-    last_ts = sample_snapshot.hourly_readings[-1].timestamp_utc
+    first_ts = recent_snapshot.hourly_readings[0].timestamp_utc
+    last_ts = recent_snapshot.hourly_readings[-1].timestamp_utc
     older_1 = HourlyReading(timestamp_utc=first_ts - timedelta(days=45, hours=2), volume_m3=0.100)
     older_2 = HourlyReading(timestamp_utc=first_ts - timedelta(days=45, hours=1), volume_m3=0.250)
     newer_1 = HourlyReading(timestamp_utc=last_ts + timedelta(hours=1), volume_m3=0.015)
@@ -138,15 +163,15 @@ async def test_coordinator_retroactive_backfill_on_options_increase(
         hourly_readings=(
             older_1,
             older_2,
-            *sample_snapshot.hourly_readings,
+            *recent_snapshot.hourly_readings,
             newer_1,
         ),
-        latest_meter_reading=sample_snapshot.latest_meter_reading,
-        current_period_consumption=sample_snapshot.current_period_consumption,
-        yesterday_consumption_liters=sample_snapshot.yesterday_consumption_liters,
-        latest_billed_consumption=sample_snapshot.latest_billed_consumption,
-        latest_invoice=sample_snapshot.latest_invoice,
-        alerts=sample_snapshot.alerts,
+        latest_meter_reading=recent_snapshot.latest_meter_reading,
+        current_period_consumption=recent_snapshot.current_period_consumption,
+        yesterday_consumption_liters=recent_snapshot.yesterday_consumption_liters,
+        latest_billed_consumption=recent_snapshot.latest_billed_consumption,
+        latest_invoice=recent_snapshot.latest_invoice,
+        alerts=recent_snapshot.alerts,
         last_reading_timestamp_utc=newer_1.timestamp_utc,
     )
     mock_emmasa_client.async_fetch_contract_snapshot.return_value = expanded_snapshot
@@ -243,25 +268,27 @@ async def test_coordinator_real_recorder_retroactive_backfill_e2e(
 ) -> None:
     """Verify real SQLite Recorder preserves exact hourly changes after retroactive backfill."""
     mock_config_entry.add_to_hass(hass)
+    recent_snapshot = _build_recent_snapshot(sample_contract, sample_snapshot)
+    mock_emmasa_client.async_fetch_contract_snapshot.return_value = recent_snapshot
     assert await hass.config_entries.async_setup(mock_config_entry.entry_id)
     await hass.async_block_till_done()
     await async_wait_recording_done(hass)
 
     # Expand history via options reload with older + existing + newer hours
-    first_ts = sample_snapshot.hourly_readings[0].timestamp_utc
-    last_ts = sample_snapshot.hourly_readings[-1].timestamp_utc
+    first_ts = recent_snapshot.hourly_readings[0].timestamp_utc
+    last_ts = recent_snapshot.hourly_readings[-1].timestamp_utc
     older_1 = HourlyReading(timestamp_utc=first_ts - timedelta(days=50, hours=2), volume_m3=0.120)
     older_2 = HourlyReading(timestamp_utc=first_ts - timedelta(days=50, hours=1), volume_m3=0.080)
     newer_1 = HourlyReading(timestamp_utc=last_ts + timedelta(hours=1), volume_m3=0.025)
     mock_emmasa_client.async_fetch_contract_snapshot.return_value = ContractSnapshot(
         contract=sample_contract,
-        hourly_readings=(older_1, older_2, *sample_snapshot.hourly_readings, newer_1),
-        latest_meter_reading=sample_snapshot.latest_meter_reading,
-        current_period_consumption=sample_snapshot.current_period_consumption,
-        yesterday_consumption_liters=sample_snapshot.yesterday_consumption_liters,
-        latest_billed_consumption=sample_snapshot.latest_billed_consumption,
-        latest_invoice=sample_snapshot.latest_invoice,
-        alerts=sample_snapshot.alerts,
+        hourly_readings=(older_1, older_2, *recent_snapshot.hourly_readings, newer_1),
+        latest_meter_reading=recent_snapshot.latest_meter_reading,
+        current_period_consumption=recent_snapshot.current_period_consumption,
+        yesterday_consumption_liters=recent_snapshot.yesterday_consumption_liters,
+        latest_billed_consumption=recent_snapshot.latest_billed_consumption,
+        latest_invoice=recent_snapshot.latest_invoice,
+        alerts=recent_snapshot.alerts,
         last_reading_timestamp_utc=newer_1.timestamp_utc,
     )
 
