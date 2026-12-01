@@ -11,5 +11,5 @@
   "issue_tracker": "https://github.com/droscuro/ha-emmasa/issues",
   "loggers": ["custom_components.emmasa"],
   "requirements": [],
-  "version": "20261125.1"
+  "version": "20261201"
 }

@@ -1,6 +1,6 @@
 [project]
 name = "ha-emmasa"
-version = "20261125.1"
+version = "20261201"
 description = "Home Assistant custom integration for EMMASA Portal Ciudadano (Elliot Cloud)"
 readme = "README.md"
 requires-python = ">=3.12"

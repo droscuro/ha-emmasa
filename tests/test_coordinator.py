@@ -214,12 +214,12 @@ async def test_coordinator_retroactive_backfill_on_options_increase(
     mock_emmasa_client.async_fetch_contract_snapshot.return_value = ContractSnapshot(
         contract=sample_contract,
         hourly_readings=(zero_older, *expanded_snapshot.hourly_readings),
-        latest_meter_reading=sample_snapshot.latest_meter_reading,
-        current_period_consumption=sample_snapshot.current_period_consumption,
-        yesterday_consumption_liters=sample_snapshot.yesterday_consumption_liters,
-        latest_billed_consumption=sample_snapshot.latest_billed_consumption,
-        latest_invoice=sample_snapshot.latest_invoice,
-        alerts=sample_snapshot.alerts,
+        latest_meter_reading=recent_snapshot.latest_meter_reading,
+        current_period_consumption=recent_snapshot.current_period_consumption,
+        yesterday_consumption_liters=recent_snapshot.yesterday_consumption_liters,
+        latest_billed_consumption=recent_snapshot.latest_billed_consumption,
+        latest_invoice=recent_snapshot.latest_invoice,
+        alerts=recent_snapshot.alerts,
         last_reading_timestamp_utc=newer_1.timestamp_utc,
     )
     coord_zero = EmmasaDataUpdateCoordinator(hass, mock_config_entry, mock_emmasa_client)

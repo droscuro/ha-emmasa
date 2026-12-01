@@ -11,6 +11,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import parse_qs
+from zoneinfo import ZoneInfo
 
 import aiohttp
 import pytest
@@ -40,6 +41,7 @@ from custom_components.emmasa.api.client import (
 )
 from custom_components.emmasa.api.const import (
     ACUAMA_API_BASE,
+    EMMASA_TIMEZONE,
     GRAFANA_BASE,
     GRAFANA_CONSUMOS_DASHBOARD_UID,
     PORTAL_API_BASE,
@@ -965,7 +967,16 @@ async def test_fetch_contract_snapshot_daily_fallback_and_query_error() -> None:
         name=MOCK_CONTRACT_NAME,
         allows_alert_configuration=False,
     )
-    yesterday_h1 = (datetime.now(UTC) - timedelta(days=1)).replace(hour=10, minute=0, second=0, microsecond=0)
+    canary_tz = ZoneInfo(EMMASA_TIMEZONE)
+    canary_yesterday = (datetime.now(canary_tz) - timedelta(days=1)).date()
+    yesterday_h1 = datetime(
+        canary_yesterday.year,
+        canary_yesterday.month,
+        canary_yesterday.day,
+        10,
+        0,
+        tzinfo=canary_tz,
+    ).astimezone(UTC)
     yesterday_h2 = yesterday_h1 + timedelta(hours=1)
     ds_fallback = _make_grafana_ds_response(
         hourly_rows=[
