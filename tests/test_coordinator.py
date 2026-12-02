@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from unittest.mock import MagicMock
+from zoneinfo import ZoneInfo
 
 import pytest
 from homeassistant.components.recorder import Recorder
@@ -33,6 +34,7 @@ from custom_components.emmasa.api import (
     EmmasaQueryError,
     HourlyReading,
 )
+from custom_components.emmasa.api.const import EMMASA_TIMEZONE
 from custom_components.emmasa.const import (
     CONF_BACKFILL_DAYS,
     CONF_SCAN_INTERVAL_HOURS,
@@ -318,6 +320,81 @@ async def test_coordinator_real_recorder_retroactive_backfill_e2e(
     assert [r["state"] for r in rows] == pytest.approx(expected_vols)
     assert [r["sum"] for r in rows] == pytest.approx(expected_sums)
     assert [r["change"] for r in rows] == pytest.approx(expected_vols)
+
+
+async def test_coordinator_real_recorder_dst_transitions_preserve_zero_offset_e2e(
+    recorder_mock: Recorder,
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_emmasa_client: MagicMock,
+    sample_contract: ContractInfo,
+    sample_snapshot: ContractSnapshot,
+) -> None:
+    """Real Recorder in Atlantic/Canary keeps 0 h offset across WET, WEST, and DST transitions."""
+    await hass.config.async_set_time_zone(EMMASA_TIMEZONE)
+    mock_config_entry.add_to_hass(hass)
+
+    dst_readings = (
+        # Spring-forward DST (2026-03-29: 23 h local day; 00:59 WET -> 02:00 WEST)
+        HourlyReading(timestamp_utc=datetime(2026, 3, 28, 23, 0, tzinfo=UTC), volume_m3=0.011),
+        HourlyReading(timestamp_utc=datetime(2026, 3, 29, 0, 0, tzinfo=UTC), volume_m3=0.005),
+        HourlyReading(timestamp_utc=datetime(2026, 3, 29, 1, 0, tzinfo=UTC), volume_m3=0.002),
+        HourlyReading(timestamp_utc=datetime(2026, 3, 29, 2, 0, tzinfo=UTC), volume_m3=0.006),
+        # Summer WEST (UTC+1)
+        HourlyReading(timestamp_utc=datetime(2026, 10, 18, 15, 0, tzinfo=UTC), volume_m3=0.029),
+        # Fall-back DST (2026-10-25: 25 h local day; two distinct 01:00 local hours)
+        HourlyReading(timestamp_utc=datetime(2026, 10, 24, 23, 0, tzinfo=UTC), volume_m3=0.008),
+        HourlyReading(timestamp_utc=datetime(2026, 10, 25, 0, 0, tzinfo=UTC), volume_m3=0.010),
+        HourlyReading(timestamp_utc=datetime(2026, 10, 25, 1, 0, tzinfo=UTC), volume_m3=0.009),
+        HourlyReading(timestamp_utc=datetime(2026, 10, 25, 2, 0, tzinfo=UTC), volume_m3=0.010),
+        # Winter WET (UTC+0)
+        HourlyReading(timestamp_utc=datetime(2026, 11, 28, 21, 0, tzinfo=UTC), volume_m3=0.064),
+    )
+    mock_emmasa_client.async_fetch_contract_snapshot.return_value = ContractSnapshot(
+        contract=sample_contract,
+        hourly_readings=dst_readings,
+        latest_meter_reading=sample_snapshot.latest_meter_reading,
+        current_period_consumption=sample_snapshot.current_period_consumption,
+        yesterday_consumption_liters=sample_snapshot.yesterday_consumption_liters,
+        latest_billed_consumption=sample_snapshot.latest_billed_consumption,
+        latest_invoice=sample_snapshot.latest_invoice,
+        alerts=sample_snapshot.alerts,
+        last_reading_timestamp_utc=dst_readings[-1].timestamp_utc,
+    )
+
+    assert await hass.config_entries.async_setup(mock_config_entry.entry_id)
+    await hass.async_block_till_done()
+    await async_wait_recording_done(hass)
+
+    stat_id = statistic_id_for_contract(sample_contract)
+    period_stats = await get_instance(hass).async_add_executor_job(
+        statistics_during_period,
+        hass,
+        datetime.fromtimestamp(0, tz=UTC),
+        None,
+        {stat_id},
+        "hour",
+        None,
+        {"state", "sum", "change"},
+    )
+    rows = period_stats[stat_id]
+    assert len(rows) == len(dst_readings)
+
+    expected_starts = [r.timestamp_utc.timestamp() for r in dst_readings]
+    expected_vols = [r.volume_m3 for r in dst_readings]
+    expected_sums = [0.011, 0.016, 0.018, 0.024, 0.053, 0.061, 0.071, 0.080, 0.090, 0.154]
+
+    assert [r["start"] for r in rows] == expected_starts
+    assert [r["state"] for r in rows] == pytest.approx(expected_vols)
+    assert [r["change"] for r in rows] == pytest.approx(expected_vols)
+    assert [r["sum"] for r in rows] == pytest.approx(expected_sums)
+
+    # Confirm both repeated 01:00 local hours on 2026-10-25 survived without collision
+    canary_tz = ZoneInfo(EMMASA_TIMEZONE)
+    fall_first = datetime.fromtimestamp(float(rows[6]["start"]), tz=UTC).astimezone(canary_tz)
+    fall_second = datetime.fromtimestamp(float(rows[7]["start"]), tz=UTC).astimezone(canary_tz)
+    assert (fall_first.hour, fall_first.utcoffset(), fall_first.fold) == (1, timedelta(hours=1), 0)
+    assert (fall_second.hour, fall_second.utcoffset(), fall_second.fold) == (1, timedelta(0), 1)
 
 
 async def test_coordinator_filters_selected_contract_and_handles_missing(

@@ -1109,3 +1109,96 @@ async def test_network_error_and_non_json_responses() -> None:
         client3 = EmmasaApiClient(session, MOCK_USERNAME, MOCK_PASSWORD)
         with pytest.raises(EmmasaAuthError):
             await client3.async_authenticate()
+
+
+async def test_hourly_readings_preserve_zero_utc_offset_across_seasons_and_dst() -> None:
+    """Preserve exact UTC timestamps (0 h offset) across WET, WEST, and Canary DST transitions."""
+    canary_tz = ZoneInfo(EMMASA_TIMEZONE)
+    contract = ContractInfo(
+        contract_id=MOCK_CONTRACT_UUID,
+        name=MOCK_CONTRACT_NAME,
+        allows_alert_configuration=False,
+    )
+
+    # Hourly SQL must truncate UTC TIMESTAMPTZ directly without any timezone or -1 h shift
+    hourly_sql = build_hourly_telelectura_query(
+        MOCK_CONTRACT_UUID,
+        datetime(2026, 3, 28, 0, 0, tzinfo=UTC),
+    )
+    assert "DATE_TRUNC('hour', tw.timestamptz)" in hourly_sql
+    assert "AT TIME ZONE" not in hourly_sql.upper()
+    assert "INTERVAL '1 hour'" not in hourly_sql
+
+    expected_points: list[tuple[datetime, float]] = [
+        # Spring-forward DST in Atlantic/Canary (2026-03-29: 00:59 WET -> 02:00 WEST, 23 h day)
+        (datetime(2026, 3, 28, 23, 0, tzinfo=UTC), 0.011),  # 2026-03-28 23:00 WET
+        (datetime(2026, 3, 29, 0, 0, tzinfo=UTC), 0.005),  # 2026-03-29 00:00 WET
+        (datetime(2026, 3, 29, 1, 0, tzinfo=UTC), 0.002),  # 2026-03-29 02:00 WEST
+        (datetime(2026, 3, 29, 2, 0, tzinfo=UTC), 0.006),  # 2026-03-29 03:00 WEST
+        # Summer WEST (UTC+1)
+        (datetime(2026, 10, 18, 15, 0, tzinfo=UTC), 0.029),  # 2026-10-18 16:00 WEST
+        # Fall-back DST in Atlantic/Canary (2026-10-25: 01:00 WEST + 01:00 WET, 25 h day)
+        (datetime(2026, 10, 24, 23, 0, tzinfo=UTC), 0.008),  # 2026-10-25 00:00 WEST
+        (datetime(2026, 10, 25, 0, 0, tzinfo=UTC), 0.010),  # 2026-10-25 01:00 WEST (fold=0)
+        (datetime(2026, 10, 25, 1, 0, tzinfo=UTC), 0.009),  # 2026-10-25 01:00 WET (fold=1)
+        (datetime(2026, 10, 25, 2, 0, tzinfo=UTC), 0.010),  # 2026-10-25 02:00 WET
+        # Winter WET (UTC+0)
+        (datetime(2026, 11, 28, 21, 0, tzinfo=UTC), 0.064),  # 2026-11-28 21:00 WET
+    ]
+    ds_payload = _make_grafana_ds_response(
+        hourly_rows=[(int(ts.timestamp() * 1000), vol) for ts, vol in expected_points],
+    )
+
+    mocker = AiohttpClientMocker()
+    mocker.post(f"{PORTAL_API_BASE}/auth/load", status=204)
+    mocker.post(
+        f"{PORTAL_API_BASE}/auth/grafana",
+        status=200,
+        json={"grafana_session": "gs-dst", "grafana_session_expiry": int(time.time()) + 600},
+    )
+    mocker.post(f"{GRAFANA_BASE}/api/ds/query", status=200, json=ds_payload)
+
+    async with mocker.create_session(asyncio.get_running_loop()) as session:
+        client = EmmasaApiClient(
+            session,
+            MOCK_USERNAME,
+            MOCK_PASSWORD,
+            access_token=make_test_jwt(),
+            expires_at=time.time() + 3600,
+        )
+        snapshot = await client.async_fetch_contract_snapshot(
+            contract,
+            datetime(2026, 3, 28, 0, 0, tzinfo=UTC),
+        )
+
+    assert [
+        (reading.timestamp_utc, reading.volume_m3) for reading in snapshot.hourly_readings
+    ] == expected_points
+
+    # Verify the two repeated local 01:00 hours on 2026-10-25 remain distinct UTC readings
+    fall_fold0 = snapshot.hourly_readings[6].timestamp_utc.astimezone(canary_tz)
+    fall_fold1 = snapshot.hourly_readings[7].timestamp_utc.astimezone(canary_tz)
+    assert (fall_fold0.hour, fall_fold0.utcoffset(), fall_fold0.fold) == (1, timedelta(hours=1), 0)
+    assert (fall_fold1.hour, fall_fold1.utcoffset(), fall_fold1.fold) == (1, timedelta(0), 1)
+
+    # Yesterday fallback sums all 23 UTC hours of spring DST day 2026-03-29 in Atlantic/Canary
+    spring_start = datetime(2026, 3, 28, 23, 0, tzinfo=UTC)
+    spring_readings = tuple(
+        HourlyReading(timestamp_utc=spring_start + timedelta(hours=idx), volume_m3=0.010)
+        for idx in range(25)  # 1 hour before + 23 hours of 2026-03-29 + 1 hour after (23:00Z = Mar 30 WEST)
+    )
+    assert _compute_yesterday_liters_from_hourly(
+        spring_readings,
+        datetime(2026, 3, 30, 10, 0, tzinfo=UTC),
+    ) == (230.0, "2026-03-29")
+
+    # Yesterday fallback sums all 25 UTC hours of fall-back DST day 2026-10-25 in Atlantic/Canary
+    fall_start = datetime(2026, 10, 24, 22, 0, tzinfo=UTC)
+    fall_readings = tuple(
+        HourlyReading(timestamp_utc=fall_start + timedelta(hours=idx), volume_m3=0.010)
+        for idx in range(27)  # 1 hour before + 25 hours of 2026-10-25 (incl. both 01:00) + 1 hour after
+    )
+    assert _compute_yesterday_liters_from_hourly(
+        fall_readings,
+        datetime(2026, 10, 26, 10, 0, tzinfo=UTC),
+    ) == (250.0, "2026-10-25")
