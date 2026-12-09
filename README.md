@@ -1,9 +1,5 @@
 # EMMASA (Portal Ciudadano) para Home Assistant
 
-[![Open your Home Assistant instance and open a repository in the Marketplace.](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=droscuro&repository=ha-emmasa&category=integration)
-[![Open your Home Assistant instance and open a repository inside the Home Assistant Community Store.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=droscuro&repository=ha-emmasa&category=integration)
-[![Open your Home Assistant instance and start setting up a new integration.](https://my.home-assistant.io/badges/config_flow_start.svg)](https://my.home-assistant.io/redirect/config_flow_start/?domain=emmasa)
-
 > [!CAUTION]
 > **AVISO TÉCNICO Y LEGAL — COMPLEMENTO COMUNITARIO NO OFICIAL**
 >
@@ -30,37 +26,49 @@ Integración personalizada para **Home Assistant** (compatible con **Home Assist
 
 ---
 
+<!-- ha-marketplace:exclude-start -->
 ## Instalación
 
 ### Opción 1: Home Assistant Marketplace (Home Assistant 2026.11 o superior — Recomendado)
 
 Desde **Home Assistant 2026.11**, HACS ha sido sustituido por el **Home Assistant Marketplace** integrado de serie en **Ajustes → Marketplace** (no instales el antiguo HACS).
 
-1. **Instalación en un clic:** pulsa el botón **Open repository in Marketplace** al inicio de este README, **o** añade el repositorio manualmente:
+1. **Instalación en un clic:** pulsa este botón para abrir el repositorio en el **Marketplace** (también abre **HACS** automáticamente en Home Assistant 2026.10):
+
+   [![Open your Home Assistant instance and open a repository in the Marketplace.](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=droscuro&repository=ha-emmasa&category=integration)
+
+   **O** añade el repositorio manualmente:
    - Abre **Ajustes → Marketplace** en Home Assistant (solo administradores; acepta el aviso de contenido comunitario la primera vez).
    - Selecciona **Añadir desde enlace** (*Add from link*) e introduce:
      ```text
      https://github.com/droscuro/ha-emmasa
      ```
    - *(Requisito de Home Assistant Marketplace: para repositorios personalizados fuera del catálogo por defecto, Home Assistant pedirá vincular una cuenta gratuita de GitHub solo con permisos de lectura pública).*
-2. Pulsa **Instalar**.
-3. Al tratarse de una integración con asistente UI y sin dependencias externas, **no hace falta reiniciar Home Assistant** en la primera instalación: se abrirá directamente el flujo de configuración de **EMMASA (Portal Ciudadano)** (o puedes abrirlo con el botón **Añadir integración** arriba / en **Ajustes → Dispositivos y servicios → Añadir integración**).
-4. Introduce tu **Usuario (DNI / NIF)** y **Contraseña** de la Oficina Virtual de EMMASA.
-5. Si tu cuenta tiene **más de un suministro**, selecciona en el desplegable el contrato que quieres integrar (puedes repetir el paso 3 para añadir otros contratos de la misma cuenta).
-6. Las futuras actualizaciones aparecerán automáticamente en **Ajustes → Actualizaciones** (al actualizar una integración ya cargada, Home Assistant mostrará una reparación para reiniciar).
+2. Pulsa **Instalar**. Al tratarse de una integración con asistente UI y sin dependencias externas, en Home Assistant 2026.11+ **no hace falta reiniciar** en la primera instalación. Las futuras actualizaciones aparecerán automáticamente en **Ajustes → Actualizaciones** (al actualizar una integración ya cargada, Home Assistant mostrará una reparación para reiniciar).
 
 ### Opción 2: HACS clásico (Home Assistant 2026.10)
 
-1. Abre **HACS → Integraciones → ⋮ → Repositorios personalizados**.
-2. Añade `https://github.com/droscuro/ha-emmasa` con categoría **Integración**.
-3. Descarga **EMMASA (Portal Ciudadano)** y **reinicia Home Assistant**.
-4. Ve a **Ajustes → Dispositivos y servicios → Añadir integración → EMMASA (Portal Ciudadano)**.
+1. Pulsa el botón **Open Marketplace repository on My** de la sección anterior (en 2026.10 redirige directamente a HACS), **o** abre **HACS → Integraciones → ⋮ → Repositorios personalizados** y añade `https://github.com/droscuro/ha-emmasa` con categoría **Integración**.
+2. Descarga **EMMASA (Portal Ciudadano)** y **reinicia Home Assistant**.
 
 ### Opción 3: Instalación manual
 
 1. Descarga la última versión desde la pestaña *Releases* o clona este repositorio.
 2. Copia la carpeta `custom_components/emmasa` dentro del directorio `config/custom_components/` de tu instalación de Home Assistant.
-3. Reinicia Home Assistant y añade la integración desde **Ajustes → Dispositivos y servicios → Añadir integración**.
+3. **Reinicia Home Assistant**.
+
+---
+<!-- ha-marketplace:exclude-end -->
+
+## Configuración inicial
+
+En **Home Assistant 2026.11+**, tras pulsar **Instalar** por primera vez el asistente se abre automáticamente sin reiniciar. Si instalaste mediante **HACS clásico**, de forma **manual**, o quieres **añadir otro contrato** posteriormente, abre directamente el asistente una vez instalada la integración:
+
+[![Open your Home Assistant instance and start setting up a new integration.](https://my.home-assistant.io/badges/config_flow_start.svg)](https://my.home-assistant.io/redirect/config_flow_start/?domain=emmasa)
+
+1. *(Si no usas el enlace directo anterior)* Ve a **Ajustes → Dispositivos y servicios → Añadir integración → EMMASA (Portal Ciudadano)**.
+2. Introduce tu **Usuario (DNI / NIF)** y **Contraseña** de la Oficina Virtual de EMMASA.
+3. Si tu cuenta tiene **más de un suministro**, selecciona en el desplegable el contrato que quieres integrar (puedes repetir el asistente para añadir otros contratos de la misma cuenta de forma independiente).
 
 ---
 
