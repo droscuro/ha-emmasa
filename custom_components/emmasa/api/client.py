@@ -784,11 +784,11 @@ class EmmasaApiClient:
                 if (
                     isinstance(ds, dict)
                     and ds.get("type") == DEFAULT_GRAFANA_DATASOURCE_TYPE
-                    and isinstance(ds.get("uid"), str)
-                    and ds["uid"]
+                    and isinstance(uid := ds.get("uid"), str)
+                    and uid
                 ):
-                    self._datasource_uid = ds["uid"]
-                    return self._datasource_uid
+                    self._datasource_uid = uid
+                    return uid
         raise EmmasaQueryError("Could not locate PostgreSQL datasource UID in Grafana dashboard")
 
     async def _grafana_ds_query(
