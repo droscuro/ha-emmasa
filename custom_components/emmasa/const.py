@@ -30,11 +30,13 @@ __all__ = [
     "ALERT_DAYTIME_ID",
     "ALERT_NIGHTTIME_ID",
     "API_VERSION",
+    "CONF_ADAPTIVE_POLLING",
     "CONF_BACKFILL_DAYS",
     "CONF_CONTRACT_ID",
     "CONF_CONTRACT_NAME",
     "CONF_REFRESH_TOKEN",
     "CONF_SCAN_INTERVAL_HOURS",
+    "DEFAULT_ADAPTIVE_POLLING",
     "DEFAULT_BACKFILL_DAYS",
     "DEFAULT_GRAFANA_DATASOURCE_TYPE",
     "DEFAULT_GRAFANA_DATASOURCE_UID",
@@ -60,6 +62,7 @@ __all__ = [
 ]
 
 # Config & options keys
+CONF_ADAPTIVE_POLLING: Final = "adaptive_polling"
 CONF_CONTRACT_ID: Final = "contract_id"
 CONF_CONTRACT_NAME: Final = "contract_name"
 CONF_REFRESH_TOKEN: Final = "refresh_token"
@@ -67,6 +70,7 @@ CONF_BACKFILL_DAYS: Final = "backfill_days"
 CONF_SCAN_INTERVAL_HOURS: Final = "scan_interval_hours"
 
 # Defaults & bounds
+DEFAULT_ADAPTIVE_POLLING: Final = True
 DEFAULT_BACKFILL_DAYS: Final = 30
 MIN_BACKFILL_DAYS: Final = 7
 MAX_BACKFILL_DAYS: Final = 365

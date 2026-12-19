@@ -98,6 +98,7 @@ Para visualizar gráficas horarias exactas sin desplazamientos causados por el r
 | **Importe de la última factura** | `sensor` | `monetary` | `EUR` | Primaria | Importe de la factura más reciente |
 | **Última telelectura** | `sensor` | `timestamp` | — | Diagnóstico | Fecha/hora UTC del último dato recibido |
 | **Retardo de telelectura** | `sensor` | `duration` | `h` | Diagnóstico *(deshab. por defecto)* | Horas transcurridas desde la última lectura publicada |
+| **Próximo sondeo** | `sensor` | `timestamp` | — | Diagnóstico *(deshab. por defecto)* | Próxima consulta programada; incluye fase, hora aprendida y reintentos |
 | **Telelectura disponible** | `binary_sensor` | `connectivity` | — | Diagnóstico | Indica si el contador dispone de telelectura activa |
 | **Umbral alerta diurna / nocturna** | `sensor` | `volume` | `L` | Diagnóstico *(deshab. por defecto)* | Umbrales configurados en EMMASA (solo lectura) |
 | **Alerta diurna / nocturna activa** | `binary_sensor` | — | — | Diagnóstico *(deshab. por defecto)* | Estado de las alertas en EMMASA (solo lectura) |
@@ -110,7 +111,8 @@ Desde **Ajustes → Dispositivos y servicios → EMMASA (Portal Ciudadano) → C
 
 | Parámetro | Por defecto | Rango | Descripción |
 | :--- | :---: | :---: | :--- |
-| **Intervalo de sondeo (horas)** | `8` | `1–24` | Frecuencia de consulta a EMMASA (una sola petición batch por contrato). Acorde al ritmo de publicación diferida de la telelectura (habitualmente 1–2 volcados al día). |
+| **Sondeo adaptativo (recomendado)** | `Activado` | `Sí / No` | Aprende automáticamente (y persiste en `.storage`) la hora habitual de publicación de cada contrato para reducir las peticiones en vacío y capturar antes cada nuevo lote (con *jitter* determinista por contrato). |
+| **Intervalo de sondeo (horas)** | `8` | `1–24` | Frecuencia fija si desactivas el sondeo adaptativo y tope máximo de respaldo durante cortes de EMMASA. Ante errores transitorios reintenta con *backoff* exponencial (`15 → 30 → 60 → 120 min`, manteniendo los datos en caché durante los 2 primeros fallos). |
 | **Historial horario a importar (días)** | `30` | `7–365` | Días de historial horario a importar en el Recorder. Si aumentas este valor posteriormente, la integración importa automáticamente el histórico anterior disponible en EMMASA desplazando las sumas acumuladas sin picos. |
 
 También dispone de **Reconfigurar** (en el menú **⋮** de la entrada) para actualizar tus credenciales sin perder entidades ni estadísticas históricas, y de **Reautenticación** automática si caducan la contraseña o el `refresh_token`.

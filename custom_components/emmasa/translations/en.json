@@ -53,8 +53,9 @@
     "step": {
       "init": {
         "title": "EMMASA polling and history options",
-        "description": "Adjust how often Home Assistant polls EMMASA and how many days of hourly history to import (increasing this value automatically backfills older available history).",
+        "description": "Enable adaptive polling to automatically learn each contract's telemetry publication time (reducing empty polls), or disable it to use a fixed interval. The polling interval also acts as the maximum backoff cap during EMMASA outages.",
         "data": {
+          "adaptive_polling": "Adaptive polling (recommended)",
           "scan_interval_hours": "Polling interval (hours)",
           "backfill_days": "Hourly history to import (days)"
         }
@@ -83,6 +84,9 @@
       },
       "telelectura_lag": {
         "name": "Telelectura publication lag"
+      },
+      "next_poll": {
+        "name": "Next scheduled poll"
       },
       "daytime_alert_limit": {
         "name": "Daytime alert threshold"

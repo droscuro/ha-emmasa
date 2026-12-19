@@ -53,8 +53,9 @@
     "step": {
       "init": {
         "title": "Opciones de sondeo e historial de EMMASA",
-        "description": "Ajusta la frecuencia con la que Home Assistant consulta EMMASA y los días de historial horario a importar (si aumentas este valor, se importará automáticamente el histórico anterior disponible).",
+        "description": "Activa el sondeo adaptativo para aprender automáticamente la hora de publicación de cada contrato (reduciendo peticiones en vacío), o desactívalo para usar un intervalo fijo. El intervalo de sondeo actúa además como tope de respaldo ante cortes de EMMASA.",
         "data": {
+          "adaptive_polling": "Sondeo adaptativo (recomendado)",
           "scan_interval_hours": "Intervalo de sondeo (horas)",
           "backfill_days": "Historial horario a importar (días)"
         }
@@ -83,6 +84,9 @@
       },
       "telelectura_lag": {
         "name": "Retardo de telelectura"
+      },
+      "next_poll": {
+        "name": "Próximo sondeo"
       },
       "daytime_alert_limit": {
         "name": "Umbral alerta diurna"

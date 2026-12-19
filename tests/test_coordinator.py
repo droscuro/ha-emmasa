@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 from typing import Any
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -33,9 +33,11 @@ from custom_components.emmasa.api import (
     EmmasaMfaRequiredError,
     EmmasaQueryError,
     HourlyReading,
+    MeterReading,
 )
 from custom_components.emmasa.api.const import EMMASA_TIMEZONE
 from custom_components.emmasa.const import (
+    CONF_ADAPTIVE_POLLING,
     CONF_BACKFILL_DAYS,
     CONF_SCAN_INTERVAL_HOURS,
     DOMAIN,
@@ -297,7 +299,11 @@ async def test_coordinator_real_recorder_retroactive_backfill_e2e(
     result = await hass.config_entries.options.async_init(mock_config_entry.entry_id)
     await hass.config_entries.options.async_configure(
         result["flow_id"],
-        user_input={CONF_SCAN_INTERVAL_HOURS: 8, CONF_BACKFILL_DAYS: 90},
+        user_input={
+            CONF_ADAPTIVE_POLLING: True,
+            CONF_SCAN_INTERVAL_HOURS: 8,
+            CONF_BACKFILL_DAYS: 90,
+        },
     )
     await hass.async_block_till_done()
     await async_wait_recording_done(hass)
@@ -527,3 +533,179 @@ def test_statistic_id_fallback_for_non_slug_name() -> None:
     )
     assert statistic_id_for_contract(c) == "emmasa:water_consumption_11111111_2222_4333_8444_555555555555"
     assert datetime(2026, 11, 25, tzinfo=UTC).tzinfo is UTC
+
+
+async def test_coordinator_prevents_last_reading_timestamp_regression(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_emmasa_client: MagicMock,
+    sample_contract: ContractInfo,
+    sample_snapshot: ContractSnapshot,
+    mock_recorder_stats: dict[str, Any],
+) -> None:
+    """When EMMASA skips a day (>48h), last_reading_timestamp_utc never regresses to vol_acc."""
+    mock_config_entry.add_to_hass(hass)
+    stat_id = statistic_id_for_contract(sample_contract)
+    latest_hourly = datetime(2026, 12, 12, 20, 0, tzinfo=UTC)
+    mock_recorder_stats["rows"][stat_id] = {
+        latest_hourly.timestamp(): {"start": latest_hourly.timestamp(), "state": 0.01, "sum": 1.0}
+    }
+
+    # Incremental query returned empty hourly readings and only daily vol_acc at 00:00Z
+    regressed_snapshot = ContractSnapshot(
+        contract=sample_contract,
+        hourly_readings=(),
+        latest_meter_reading=MeterReading(
+            timestamp_utc=datetime(2026, 12, 12, 0, 0, tzinfo=UTC),
+            volume_acc_m3=150.0,
+        ),
+        current_period_consumption=sample_snapshot.current_period_consumption,
+        yesterday_consumption_liters=sample_snapshot.yesterday_consumption_liters,
+        latest_billed_consumption=sample_snapshot.latest_billed_consumption,
+        latest_invoice=sample_snapshot.latest_invoice,
+        alerts=sample_snapshot.alerts,
+        last_reading_timestamp_utc=datetime(2026, 12, 12, 0, 0, tzinfo=UTC),
+    )
+    mock_emmasa_client.async_fetch_contract_snapshot.return_value = regressed_snapshot
+
+    coordinator = EmmasaDataUpdateCoordinator(hass, mock_config_entry, mock_emmasa_client)
+    data = await coordinator._async_update_data()
+    assert data.contracts[sample_contract.contract_id].last_reading_timestamp_utc == latest_hourly
+
+
+async def test_coordinator_transient_error_grace_and_exponential_backoff(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_emmasa_client: MagicMock,
+    sample_contract: ContractInfo,
+    mock_recorder_stats: dict[str, Any],
+) -> None:
+    """Transient errors keep cached data for 2 attempts and back off 15->30->60->120m."""
+    mock_config_entry.add_to_hass(hass)
+    coordinator = EmmasaDataUpdateCoordinator(hass, mock_config_entry, mock_emmasa_client)
+
+    initial_data = await coordinator._async_update_data()
+    coordinator.data = initial_data
+    assert coordinator.consecutive_failures == 0
+
+    # Transient failures 1 and 2 keep cached data with 15m and 30m retry intervals
+    mock_emmasa_client.async_get_contracts.side_effect = EmmasaConnectionError("timeout")
+    d1 = await coordinator._async_update_data()
+    coordinator.data = d1
+    assert d1.contracts == initial_data.contracts
+    assert d1.schedule_phase == "error_retry"
+    assert d1.consecutive_failures == 1
+    assert coordinator.update_interval == timedelta(minutes=15)
+
+    d2 = await coordinator._async_update_data()
+    coordinator.data = d2
+    assert d2.contracts == initial_data.contracts
+    assert d2.consecutive_failures == 2
+    assert coordinator.update_interval == timedelta(minutes=30)
+
+    # 3rd and 4th consecutive failures raise UpdateFailed with retry_after=60m, 120m
+    with pytest.raises(UpdateFailed) as exc3:
+        await coordinator._async_update_data()
+    assert exc3.value.retry_after == 3600.0
+    assert coordinator.update_interval == timedelta(minutes=60)
+
+    with pytest.raises(UpdateFailed) as exc4:
+        await coordinator._async_update_data()
+    assert exc4.value.retry_after == 7200.0
+    assert coordinator.update_interval == timedelta(minutes=120)
+
+    # Auth error has zero grace even when cached data exists
+    mock_emmasa_client.async_get_contracts.side_effect = EmmasaAuthError("expired")
+    with pytest.raises(ConfigEntryAuthFailed):
+        await coordinator._async_update_data()
+
+    # Recovery resets consecutive failures and restores normal scheduling
+    mock_emmasa_client.async_get_contracts.side_effect = None
+    recovered = await coordinator._async_update_data()
+    assert recovered.consecutive_failures == 0
+    assert coordinator.consecutive_failures == 0
+    assert recovered.schedule_phase != "error_retry"
+
+
+async def test_coordinator_adaptive_learning_persistence_and_fixed_mode(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_emmasa_client: MagicMock,
+    sample_contract: ContractInfo,
+    sample_snapshot: ContractSnapshot,
+    mock_recorder_stats: dict[str, Any],
+) -> None:
+    """Coordinator persists learned arrival times and honors adaptive_polling=False."""
+    mock_config_entry.add_to_hass(hass)
+    t_poll1 = datetime(2026, 12, 18, 5, 0, tzinfo=UTC)
+    t_poll2 = datetime(2026, 12, 18, 6, 0, tzinfo=UTC)
+    r1 = datetime(2026, 12, 17, 20, 0, tzinfo=UTC)
+    r2 = datetime(2026, 12, 18, 20, 0, tzinfo=UTC)
+
+    snap1 = ContractSnapshot(
+        contract=sample_contract,
+        hourly_readings=(HourlyReading(timestamp_utc=r1, volume_m3=0.05),),
+        latest_meter_reading=sample_snapshot.latest_meter_reading,
+        current_period_consumption=sample_snapshot.current_period_consumption,
+        yesterday_consumption_liters=sample_snapshot.yesterday_consumption_liters,
+        latest_billed_consumption=sample_snapshot.latest_billed_consumption,
+        latest_invoice=sample_snapshot.latest_invoice,
+        alerts=sample_snapshot.alerts,
+        last_reading_timestamp_utc=r1,
+    )
+    snap2 = ContractSnapshot(
+        contract=sample_contract,
+        hourly_readings=(HourlyReading(timestamp_utc=r2, volume_m3=0.06),),
+        latest_meter_reading=sample_snapshot.latest_meter_reading,
+        current_period_consumption=sample_snapshot.current_period_consumption,
+        yesterday_consumption_liters=sample_snapshot.yesterday_consumption_liters,
+        latest_billed_consumption=sample_snapshot.latest_billed_consumption,
+        latest_invoice=sample_snapshot.latest_invoice,
+        alerts=sample_snapshot.alerts,
+        last_reading_timestamp_utc=r2,
+    )
+
+    coord1 = EmmasaDataUpdateCoordinator(hass, mock_config_entry, mock_emmasa_client)
+    mock_emmasa_client.async_fetch_contract_snapshot.return_value = snap1
+    with patch("custom_components.emmasa.coordinator.datetime") as mock_dt:
+        mock_dt.now.return_value = t_poll1
+        mock_dt.fromtimestamp.side_effect = datetime.fromtimestamp
+        data1 = await coord1._async_update_data()
+    assert data1.schedule_phase == "cold_rest"
+    assert data1.arrival_samples_counts[sample_contract.contract_id] == 0
+
+    mock_emmasa_client.async_fetch_contract_snapshot.return_value = snap2
+    with patch("custom_components.emmasa.coordinator.datetime") as mock_dt:
+        mock_dt.now.return_value = t_poll2
+        mock_dt.fromtimestamp.side_effect = datetime.fromtimestamp
+        data2 = await coord1._async_update_data()
+    assert data2.schedule_phase == "learned_rest"
+    assert data2.learned_arrivals_utc[sample_contract.contract_id] == "05:30Z"
+    assert data2.arrival_samples_counts[sample_contract.contract_id] == 1
+
+    # New coordinator instance reloads persisted arrival sample from .storage
+    hass.config_entries.async_update_entry(
+        mock_config_entry,
+        options={CONF_ADAPTIVE_POLLING: False, CONF_SCAN_INTERVAL_HOURS: 6},
+    )
+    coord_fixed = EmmasaDataUpdateCoordinator(hass, mock_config_entry, mock_emmasa_client)
+    data_fixed = await coord_fixed._async_update_data()
+    assert data_fixed.schedule_phase == "fixed"
+    assert coord_fixed.update_interval == timedelta(hours=6)
+    assert data_fixed.learned_arrivals_utc[sample_contract.contract_id] == "05:30Z"
+    assert coord_fixed.schedule_states[sample_contract.contract_id].arrival_minutes_utc == [330]
+
+    # Empty contract list in fixed mode falls back cleanly to base_scan_interval
+    mock_emmasa_client.async_get_contracts.return_value = []
+    mock_config_entry_legacy = MockConfigEntry(
+        domain=DOMAIN,
+        title="EMMASA legacy",
+        unique_id="legacy-no-contracts",
+        data={},
+        options={CONF_ADAPTIVE_POLLING: False, CONF_SCAN_INTERVAL_HOURS: 6},
+    )
+    mock_config_entry_legacy.add_to_hass(hass)
+    coord_empty = EmmasaDataUpdateCoordinator(hass, mock_config_entry_legacy, mock_emmasa_client)
+    data_empty = await coord_empty._async_update_data()
+    assert data_empty.schedule_phase == "fixed"
+    assert coord_empty.update_interval == timedelta(hours=6)

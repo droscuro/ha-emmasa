@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 
 from homeassistant.components.recorder.models import (
@@ -38,13 +38,25 @@ from .api import (
     EmmasaQueryError,
 )
 from .const import (
+    CONF_ADAPTIVE_POLLING,
     CONF_BACKFILL_DAYS,
     CONF_CONTRACT_ID,
     CONF_SCAN_INTERVAL_HOURS,
+    DEFAULT_ADAPTIVE_POLLING,
     DEFAULT_BACKFILL_DAYS,
     DEFAULT_SCAN_INTERVAL_HOURS,
     DOMAIN,
     MAX_BACKFILL_DAYS,
+)
+from .schedule import (
+    TRANSIENT_FAILURE_GRACE_ATTEMPTS,
+    ContractScheduleState,
+    EmmasaScheduleStore,
+    ScheduleDecision,
+    circular_median_minute_of_day,
+    compute_adaptive_delay,
+    compute_retry_delay,
+    format_minute_of_day_utc,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -66,6 +78,12 @@ class EmmasaCoordinatorData:
     contracts: dict[str, ContractSnapshot]
     imported_statistics_counts: dict[str, int]
     last_sync_utc: datetime
+    next_poll_utc: datetime | None = None
+    schedule_phase: str = "fixed"
+    adaptive_polling: bool = DEFAULT_ADAPTIVE_POLLING
+    consecutive_failures: int = 0
+    learned_arrivals_utc: dict[str, str | None] = field(default_factory=dict)
+    arrival_samples_counts: dict[str, int] = field(default_factory=dict)
 
 
 class EmmasaDataUpdateCoordinator(DataUpdateCoordinator[EmmasaCoordinatorData]):
@@ -82,12 +100,16 @@ class EmmasaDataUpdateCoordinator(DataUpdateCoordinator[EmmasaCoordinatorData]):
         scan_hours = int(
             config_entry.options.get(CONF_SCAN_INTERVAL_HOURS, DEFAULT_SCAN_INTERVAL_HOURS)
         )
+        self._base_scan_interval = timedelta(hours=scan_hours)
+        self._adaptive_polling = bool(
+            config_entry.options.get(CONF_ADAPTIVE_POLLING, DEFAULT_ADAPTIVE_POLLING)
+        )
         super().__init__(
             hass,
             _LOGGER,
             config_entry=config_entry,
             name=DOMAIN,
-            update_interval=timedelta(hours=scan_hours),
+            update_interval=self._base_scan_interval,
         )
         self.client = client
         self._backfill_days = int(
@@ -98,6 +120,42 @@ class EmmasaDataUpdateCoordinator(DataUpdateCoordinator[EmmasaCoordinatorData]):
             str(raw_contract_id) if raw_contract_id else None
         )
         self._backfill_checked: set[str] = set()
+        self._schedule_store = EmmasaScheduleStore(hass, config_entry.entry_id)
+        self._schedule_states: dict[str, ContractScheduleState] = {}
+        self._schedule_loaded = False
+        self._consecutive_failures = 0
+        self._next_poll_utc: datetime | None = None
+        self._schedule_phase: str = "cold_rest" if self._adaptive_polling else "fixed"
+
+    @property
+    def adaptive_polling(self) -> bool:
+        """Return whether adaptive polling is enabled."""
+        return self._adaptive_polling
+
+    @property
+    def base_scan_interval(self) -> timedelta:
+        """Return the configured fixed/cap polling interval."""
+        return self._base_scan_interval
+
+    @property
+    def consecutive_failures(self) -> int:
+        """Return consecutive transient failures since the last successful poll."""
+        return self._consecutive_failures
+
+    @property
+    def next_poll_utc(self) -> datetime | None:
+        """Return the scheduled UTC timestamp of the next poll."""
+        return self._next_poll_utc
+
+    @property
+    def schedule_phase(self) -> str:
+        """Return the current scheduler phase identifier."""
+        return self._schedule_phase
+
+    @property
+    def schedule_states(self) -> dict[str, ContractScheduleState]:
+        """Return per-contract arrival-time learning states."""
+        return self._schedule_states
 
     async def _async_get_last_statistic(
         self,
@@ -266,6 +324,10 @@ class EmmasaDataUpdateCoordinator(DataUpdateCoordinator[EmmasaCoordinatorData]):
         current_hour_utc = now_utc.replace(minute=0, second=0, microsecond=0)
         max_lookback_utc = current_hour_utc - timedelta(days=MAX_BACKFILL_DAYS)
         try:
+            if not self._schedule_loaded:
+                self._schedule_states = await self._schedule_store.async_load()
+                self._schedule_loaded = True
+
             contracts = await self.client.async_get_contracts()
             if self._selected_contract_id is not None:
                 contracts = [
@@ -328,6 +390,14 @@ class EmmasaDataUpdateCoordinator(DataUpdateCoordinator[EmmasaCoordinatorData]):
                     since_utc,
                     include_alerts=True,
                 )
+                # Prevent ultima_telelectura from regressing to the daily vol_acc index
+                # when an outage (>48h) yields zero new hourly readings in the window.
+                if last_start_utc is not None and (
+                    snapshot.last_reading_timestamp_utc is None
+                    or snapshot.last_reading_timestamp_utc < last_start_utc
+                ):
+                    snapshot = replace(snapshot, last_reading_timestamp_utc=last_start_utc)
+
                 snapshots[contract.contract_id] = snapshot
                 imported_counts[contract.contract_id] = await self._async_sync_external_statistics(
                     snapshot,
@@ -339,11 +409,67 @@ class EmmasaDataUpdateCoordinator(DataUpdateCoordinator[EmmasaCoordinatorData]):
                 self._backfill_checked.add(contract.contract_id)
 
             self._remove_stale_devices(set(snapshots))
+            self._consecutive_failures = 0
+
+            learned_arrivals: dict[str, str | None] = {}
+            samples_counts: dict[str, int] = {}
+            decisions: list[ScheduleDecision] = []
+            for contract_id, snapshot in snapshots.items():
+                state = self._schedule_states.setdefault(contract_id, ContractScheduleState())
+                state.record_poll(now_utc, snapshot.last_reading_timestamp_utc)
+                if self._adaptive_polling:
+                    decision = compute_adaptive_delay(
+                        contract_id,
+                        state,
+                        now_utc,
+                        snapshot.last_reading_timestamp_utc,
+                        self._base_scan_interval,
+                    )
+                else:
+                    learned_min = circular_median_minute_of_day(state.arrival_minutes_utc)
+                    decision = ScheduleDecision(
+                        delay=self._base_scan_interval,
+                        phase="fixed",
+                        learned_arrival_utc=format_minute_of_day_utc(learned_min),
+                        samples_count=len(state.arrival_minutes_utc),
+                    )
+                learned_arrivals[contract_id] = decision.learned_arrival_utc
+                samples_counts[contract_id] = decision.samples_count
+                decisions.append(decision)
+
+            await self._schedule_store.async_save(self._schedule_states)
+
+            if decisions:
+                chosen = min(decisions, key=lambda item: item.delay)
+            else:
+                chosen = ScheduleDecision(
+                    delay=self._base_scan_interval,
+                    phase="fixed" if not self._adaptive_polling else "no_telemetry",
+                    learned_arrival_utc=None,
+                    samples_count=0,
+                )
+
+            self.update_interval = chosen.delay
+            self._next_poll_utc = now_utc + chosen.delay
+            self._schedule_phase = chosen.phase
+            _LOGGER.debug(
+                "Scheduled next EMMASA poll in %.0f min at %s (phase=%s, adaptive=%s)",
+                chosen.delay.total_seconds() / 60.0,
+                self._next_poll_utc.isoformat(),
+                chosen.phase,
+                self._adaptive_polling,
+            )
 
             return EmmasaCoordinatorData(
                 contracts=snapshots,
                 imported_statistics_counts=imported_counts,
                 last_sync_utc=now_utc,
+                next_poll_utc=self._next_poll_utc,
+                schedule_phase=self._schedule_phase,
+                adaptive_polling=self._adaptive_polling,
+                consecutive_failures=0,
+                learned_arrivals_utc=learned_arrivals,
+                arrival_samples_counts=samples_counts,
             )
         except (
             EmmasaMfaRequiredError,
@@ -355,8 +481,35 @@ class EmmasaDataUpdateCoordinator(DataUpdateCoordinator[EmmasaCoordinatorData]):
                 translation_key="auth_failed",
             ) from err
         except (EmmasaConnectionError, EmmasaQueryError) as err:
+            self._consecutive_failures += 1
+            retry_delay = compute_retry_delay(
+                self._consecutive_failures,
+                self._base_scan_interval,
+            )
+            self.update_interval = retry_delay
+            self._next_poll_utc = now_utc + retry_delay
+            self._schedule_phase = "error_retry"
+            if (
+                self.data is not None
+                and self._consecutive_failures <= TRANSIENT_FAILURE_GRACE_ATTEMPTS
+            ):
+                _LOGGER.warning(
+                    "Transient error fetching EMMASA data (attempt %d/%d); "
+                    "keeping cached values and retrying in %d min: %s",
+                    self._consecutive_failures,
+                    TRANSIENT_FAILURE_GRACE_ATTEMPTS,
+                    int(retry_delay.total_seconds() // 60),
+                    err,
+                )
+                return replace(
+                    self.data,
+                    next_poll_utc=self._next_poll_utc,
+                    schedule_phase="error_retry",
+                    consecutive_failures=self._consecutive_failures,
+                )
             raise UpdateFailed(
                 translation_domain=DOMAIN,
                 translation_key="update_failed",
                 translation_placeholders={"error": str(err)},
+                retry_after=retry_delay.total_seconds(),
             ) from err

@@ -43,6 +43,8 @@ async def async_get_config_entry_diagnostics(
             "has_latest_billed": snapshot.latest_billed_consumption is not None,
             "has_latest_invoice": snapshot.latest_invoice is not None,
             "alerts_count": len(snapshot.alerts),
+            "learned_arrival_utc": data.learned_arrivals_utc.get(contract_id),
+            "arrival_samples_count": data.arrival_samples_counts.get(contract_id, 0),
         }
         for contract_id, snapshot in data.contracts.items()
     ]
@@ -66,11 +68,20 @@ async def async_get_config_entry_diagnostics(
         },
         "coordinator": {
             "last_update_success": coordinator.last_update_success,
+            "adaptive_polling": coordinator.adaptive_polling,
+            "base_scan_interval_seconds": int(coordinator.base_scan_interval.total_seconds()),
             "update_interval_seconds": (
                 int(coordinator.update_interval.total_seconds())
                 if coordinator.update_interval is not None
                 else None
             ),
+            "schedule_phase": coordinator.schedule_phase,
+            "next_poll_utc": (
+                coordinator.next_poll_utc.isoformat()
+                if coordinator.next_poll_utc is not None
+                else None
+            ),
+            "consecutive_failures": coordinator.consecutive_failures,
             "last_sync_utc": data.last_sync_utc.isoformat(),
             "contracts_count": len(contracts_diag),
             "contracts": contracts_diag,

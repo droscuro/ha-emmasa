@@ -84,7 +84,7 @@ async def test_sensors_setup_states_attributes_and_device_info(
     assert ts_state.state == "2026-11-25T08:00:00+00:00"
 
     # Disabled-by-default diagnostic sensors are registered in entity registry
-    for key in ("telelectura_lag", "daytime_alert_limit", "nighttime_alert_limit"):
+    for key in ("telelectura_lag", "next_poll", "daytime_alert_limit", "nighttime_alert_limit"):
         entity_id = ent_reg.async_get_entity_id("sensor", DOMAIN, f"{MOCK_CONTRACT_UUID}_{key}")
         assert entity_id is not None
         entry = ent_reg.async_get(entity_id)
@@ -93,7 +93,7 @@ async def test_sensors_setup_states_attributes_and_device_info(
         assert entry.entity_category == EntityCategory.DIAGNOSTIC
 
     # Enable disabled-by-default diagnostic sensors and reload to verify values
-    for key in ("telelectura_lag", "daytime_alert_limit", "nighttime_alert_limit"):
+    for key in ("telelectura_lag", "next_poll", "daytime_alert_limit", "nighttime_alert_limit"):
         entity_id = ent_reg.async_get_entity_id("sensor", DOMAIN, f"{MOCK_CONTRACT_UUID}_{key}")
         assert entity_id is not None
         ent_reg.async_update_entity(entity_id, disabled_by=None)
@@ -115,8 +115,25 @@ async def test_sensors_setup_states_attributes_and_device_info(
     assert lag is not None
     assert float(lag.state) >= 0.0
 
-    # Coordinator failure makes sensors unavailable
+    next_poll = hass.states.get("sensor.emmasa_contrato_12345_next_scheduled_poll")
+    assert next_poll is not None
+    assert next_poll.attributes["device_class"] == SensorDeviceClass.TIMESTAMP
+    assert next_poll.attributes["adaptive_polling"] is True
+    assert next_poll.attributes["consecutive_failures"] == 0
+
+    # Transient failures keep cached data for the first 2 attempts, then mark unavailable on 3rd
     mock_emmasa_client.async_get_contracts.side_effect = EmmasaConnectionError("offline")
+    for expected_failures in (1, 2):
+        await mock_config_entry.runtime_data.coordinator.async_refresh()
+        await hass.async_block_till_done()
+        grace_state = hass.states.get("sensor.emmasa_contrato_12345_meter_reading")
+        assert grace_state is not None
+        assert grace_state.state == "412.345"
+        next_poll_retry = hass.states.get("sensor.emmasa_contrato_12345_next_scheduled_poll")
+        assert next_poll_retry is not None
+        assert next_poll_retry.attributes["schedule_phase"] == "error_retry"
+        assert next_poll_retry.attributes["consecutive_failures"] == expected_failures
+
     await mock_config_entry.runtime_data.coordinator.async_refresh()
     await hass.async_block_till_done()
 

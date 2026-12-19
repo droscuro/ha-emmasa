@@ -50,10 +50,17 @@ async def test_diagnostics_redacts_all_pii_and_secrets(
     assert diag["entry"]["data"]["contract_id"] == REDACTED
     assert diag["entry"]["data"]["contract_name"] == REDACTED
     assert diag["entry"]["data"]["refresh_token"] == REDACTED
+    assert diag["coordinator"]["adaptive_polling"] is True
+    assert diag["coordinator"]["base_scan_interval_seconds"] == 8 * 3600
+    assert "schedule_phase" in diag["coordinator"]
+    assert diag["coordinator"]["next_poll_utc"] is not None
+    assert diag["coordinator"]["consecutive_failures"] == 0
     assert diag["coordinator"]["contracts_count"] == 1
     assert diag["coordinator"]["contracts"][0]["contract_id"] == REDACTED
     assert diag["coordinator"]["contracts"][0]["name"] == REDACTED
     assert diag["coordinator"]["contracts"][0]["statistic_id"] == REDACTED
     assert diag["coordinator"]["contracts"][0]["hourly_readings_in_window"] == 3
     assert diag["coordinator"]["contracts"][0]["imported_statistics_last_sync"] == 3
+    assert diag["coordinator"]["contracts"][0]["learned_arrival_utc"] is None
+    assert diag["coordinator"]["contracts"][0]["arrival_samples_count"] == 0
     assert diag["client"]["datasource_uid"] == "dfn7f7nyfsuf4a"

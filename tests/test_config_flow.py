@@ -21,6 +21,7 @@ from custom_components.emmasa.api import (
     UserProfile,
 )
 from custom_components.emmasa.const import (
+    CONF_ADAPTIVE_POLLING,
     CONF_BACKFILL_DAYS,
     CONF_CONTRACT_ID,
     CONF_CONTRACT_NAME,
@@ -373,7 +374,8 @@ async def test_options_flow(
     await hass.config_entries.async_setup(mock_config_entry.entry_id)
     await hass.async_block_till_done()
 
-    assert mock_config_entry.runtime_data.coordinator.update_interval.total_seconds() == 8 * 3600
+    assert mock_config_entry.runtime_data.coordinator.adaptive_polling is True
+    assert mock_config_entry.runtime_data.coordinator.base_scan_interval.total_seconds() == 8 * 3600
 
     result = await hass.config_entries.options.async_init(mock_config_entry.entry_id)
     assert result["type"] is FlowResultType.FORM
@@ -381,13 +383,19 @@ async def test_options_flow(
 
     result2 = await hass.config_entries.options.async_configure(
         result["flow_id"],
-        user_input={CONF_SCAN_INTERVAL_HOURS: 12, CONF_BACKFILL_DAYS: 90},
+        user_input={
+            CONF_ADAPTIVE_POLLING: False,
+            CONF_SCAN_INTERVAL_HOURS: 12,
+            CONF_BACKFILL_DAYS: 90,
+        },
     )
     await hass.async_block_till_done()
 
     assert result2["type"] is FlowResultType.CREATE_ENTRY
     assert mock_config_entry.options == {
+        CONF_ADAPTIVE_POLLING: False,
         CONF_SCAN_INTERVAL_HOURS: 12,
         CONF_BACKFILL_DAYS: 90,
     }
+    assert mock_config_entry.runtime_data.coordinator.adaptive_polling is False
     assert mock_config_entry.runtime_data.coordinator.update_interval.total_seconds() == 12 * 3600

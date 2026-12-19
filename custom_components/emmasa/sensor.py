@@ -20,7 +20,11 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from . import EmmasaConfigEntry
 from .api import ContractAlert, ContractInfo, ContractSnapshot
 from .const import ALERT_DAYTIME_ID, ALERT_NIGHTTIME_ID
-from .coordinator import EmmasaDataUpdateCoordinator, statistic_id_for_contract
+from .coordinator import (
+    EmmasaCoordinatorData,
+    EmmasaDataUpdateCoordinator,
+    statistic_id_for_contract,
+)
 from .entity import EmmasaEntity
 
 PARALLEL_UPDATES = 0
@@ -54,8 +58,14 @@ def _compute_lag_hours(snapshot: ContractSnapshot) -> float | None:
 class EmmasaSensorEntityDescription(SensorEntityDescription):
     """Describe an EMMASA sensor entity."""
 
-    value_fn: Callable[[ContractSnapshot], float | datetime | None]
+    value_fn: Callable[[ContractSnapshot], float | datetime | None] | None = None
     attributes_fn: Callable[[ContractSnapshot], dict[str, Any] | None] | None = None
+    coordinator_value_fn: (
+        Callable[[EmmasaCoordinatorData, ContractSnapshot], float | datetime | None] | None
+    ) = None
+    coordinator_attributes_fn: (
+        Callable[[EmmasaCoordinatorData, ContractSnapshot], dict[str, Any] | None] | None
+    ) = None
 
 
 SENSOR_DESCRIPTIONS: tuple[EmmasaSensorEntityDescription, ...] = (
@@ -172,6 +182,21 @@ SENSOR_DESCRIPTIONS: tuple[EmmasaSensorEntityDescription, ...] = (
         value_fn=_compute_lag_hours,
     ),
     EmmasaSensorEntityDescription(
+        key="next_poll",
+        translation_key="next_poll",
+        device_class=SensorDeviceClass.TIMESTAMP,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        entity_registry_enabled_default=False,
+        coordinator_value_fn=lambda d, _s: d.next_poll_utc,
+        coordinator_attributes_fn=lambda d, s: {
+            "adaptive_polling": d.adaptive_polling,
+            "schedule_phase": d.schedule_phase,
+            "learned_arrival_utc": d.learned_arrivals_utc.get(s.contract.contract_id),
+            "arrival_samples": d.arrival_samples_counts.get(s.contract.contract_id, 0),
+            "consecutive_failures": d.consecutive_failures,
+        },
+    ),
+    EmmasaSensorEntityDescription(
         key="daytime_alert_limit",
         translation_key="daytime_alert_limit",
         device_class=SensorDeviceClass.VOLUME,
@@ -222,15 +247,26 @@ class EmmasaSensorEntity(EmmasaEntity, SensorEntity):
         snapshot = self.contract_snapshot
         if snapshot is None:
             return None
-        return self.entity_description.value_fn(snapshot)
+        if self.entity_description.coordinator_value_fn is not None:
+            return self.entity_description.coordinator_value_fn(self.coordinator.data, snapshot)
+        if self.entity_description.value_fn is not None:
+            return self.entity_description.value_fn(snapshot)
+        return None
 
     @property
     def extra_state_attributes(self) -> dict[str, Any] | None:
         """Return supplementary non-PII metadata attributes."""
         snapshot = self.contract_snapshot
-        if snapshot is None or self.entity_description.attributes_fn is None:
+        if snapshot is None:
             return None
-        return self.entity_description.attributes_fn(snapshot)
+        if self.entity_description.coordinator_attributes_fn is not None:
+            return self.entity_description.coordinator_attributes_fn(
+                self.coordinator.data,
+                snapshot,
+            )
+        if self.entity_description.attributes_fn is not None:
+            return self.entity_description.attributes_fn(snapshot)
+        return None
 
 
 async def async_setup_entry(

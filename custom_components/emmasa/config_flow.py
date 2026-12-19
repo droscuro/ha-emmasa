@@ -37,11 +37,13 @@ from .api import (
     UserProfile,
 )
 from .const import (
+    CONF_ADAPTIVE_POLLING,
     CONF_BACKFILL_DAYS,
     CONF_CONTRACT_ID,
     CONF_CONTRACT_NAME,
     CONF_REFRESH_TOKEN,
     CONF_SCAN_INTERVAL_HOURS,
+    DEFAULT_ADAPTIVE_POLLING,
     DEFAULT_BACKFILL_DAYS,
     DEFAULT_SCAN_INTERVAL_HOURS,
     DOMAIN,
@@ -377,6 +379,9 @@ class EmmasaOptionsFlow(OptionsFlowWithReload):
         if user_input is not None:
             return self.async_create_entry(data=user_input)
 
+        current_adaptive = bool(
+            self.config_entry.options.get(CONF_ADAPTIVE_POLLING, DEFAULT_ADAPTIVE_POLLING)
+        )
         current_scan = int(
             self.config_entry.options.get(CONF_SCAN_INTERVAL_HOURS, DEFAULT_SCAN_INTERVAL_HOURS)
         )
@@ -386,6 +391,7 @@ class EmmasaOptionsFlow(OptionsFlowWithReload):
 
         schema = vol.Schema(
             {
+                vol.Required(CONF_ADAPTIVE_POLLING, default=current_adaptive): bool,
                 vol.Required(CONF_SCAN_INTERVAL_HOURS, default=current_scan): vol.All(
                     vol.Coerce(int),
                     vol.Range(min=MIN_SCAN_INTERVAL_HOURS, max=MAX_SCAN_INTERVAL_HOURS),
