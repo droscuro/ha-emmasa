@@ -227,6 +227,7 @@ def mock_emmasa_client(
     """Patch EmmasaApiClient in __init__ and config_flow for integration tests."""
     client = MagicMock()
     client.datasource_uid = DEFAULT_GRAFANA_DATASOURCE_UID
+    client.using_acuama_tls_fallback = False
     client.token_bundle = TokenBundle(
         access_token=make_test_jwt(),
         refresh_token="rotated-refresh-token",

@@ -112,7 +112,7 @@
       "message": "Authentication with EMMASA failed. Please reauthenticate the integration."
     },
     "cannot_connect": {
-      "message": "Unable to reach EMMASA servers during setup."
+      "message": "Unable to reach EMMASA servers during setup: {error}"
     },
     "contract_not_found": {
       "message": "The configured EMMASA water supply contract was not found in this account."

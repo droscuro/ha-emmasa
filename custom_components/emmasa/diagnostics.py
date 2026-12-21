@@ -60,6 +60,7 @@ async def async_get_config_entry_diagnostics(
         },
         "client": {
             "datasource_uid": client.datasource_uid,
+            "using_acuama_tls_fallback": client.using_acuama_tls_fallback,
             "has_access_token": bool(tokens and tokens.access_token),
             "has_refresh_token": bool(tokens and tokens.refresh_token),
             "access_token_expired": tokens.is_expired() if tokens else True,

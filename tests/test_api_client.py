@@ -6,6 +6,7 @@ import asyncio
 import base64
 import hashlib
 import re
+import ssl
 import time
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
@@ -14,7 +15,9 @@ from urllib.parse import parse_qs
 from zoneinfo import ZoneInfo
 
 import aiohttp
+import certifi
 import pytest
+from aiohttp.client_reqrep import ConnectionKey
 from pytest_homeassistant_custom_component.test_util.aiohttp import (
     AiohttpClientMocker,
     AiohttpClientMockResponse,
@@ -41,6 +44,7 @@ from custom_components.emmasa.api.client import (
 )
 from custom_components.emmasa.api.const import (
     ACUAMA_API_BASE,
+    ACUAMA_HOST,
     EMMASA_TIMEZONE,
     GRAFANA_BASE,
     GRAFANA_CONSUMOS_DASHBOARD_UID,
@@ -54,6 +58,11 @@ from custom_components.emmasa.api.queries import (
     build_latest_invoice_query,
     build_latest_meter_reading_query,
     validate_contract_uuid,
+)
+from custom_components.emmasa.api.tls import (
+    SECTIGO_DV_R36_INTERMEDIATE_PEM,
+    _resolve_default_cafile,
+    build_acuama_ssl_context,
 )
 
 from .conftest import (
@@ -1202,3 +1211,184 @@ async def test_hourly_readings_preserve_zero_utc_offset_across_seasons_and_dst()
         fall_readings,
         datetime(2026, 10, 26, 10, 0, tzinfo=UTC),
     ) == (250.0, "2026-10-25")
+
+
+def _make_cert_error(host: str) -> aiohttp.ClientConnectorCertificateError:
+    """Create a realistic aiohttp ClientConnectorCertificateError for unit tests."""
+    conn_key = ConnectionKey(
+        host=host,
+        port=443,
+        is_ssl=True,
+        ssl=True,
+        proxy=None,
+        proxy_auth=None,
+        proxy_headers_hash=None,
+    )
+    return aiohttp.ClientConnectorCertificateError(
+        conn_key,
+        ssl.SSLCertVerificationError(
+            1,
+            "[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: "
+            "unable to get local issuer certificate",
+        ),
+    )
+
+
+def test_acuama_tls_context_enforces_strict_root_verification(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Acuama SSLContext keeps full root verification and honors REQUESTS_CA_BUNDLE."""
+    assert "BEGIN CERTIFICATE" in SECTIGO_DV_R36_INTERMEDIATE_PEM
+
+    monkeypatch.delenv("REQUESTS_CA_BUNDLE", raising=False)
+    assert _resolve_default_cafile() == certifi.where()
+
+    ctx = build_acuama_ssl_context()
+    assert isinstance(ctx, ssl.SSLContext)
+    assert ctx.verify_mode is ssl.CERT_REQUIRED
+    assert ctx.check_hostname is True
+    assert not (ctx.verify_flags & ssl.VERIFY_X509_PARTIAL_CHAIN)
+    assert ctx.cert_store_stats()["x509_ca"] > 1
+
+    # Respect REQUESTS_CA_BUNDLE when configured
+    monkeypatch.setenv("REQUESTS_CA_BUNDLE", certifi.where())
+    assert _resolve_default_cafile() == certifi.where()
+    assert build_acuama_ssl_context() is ctx
+
+
+async def test_acuama_tls_fallback_recovers_login_and_authorize_hop_scoped_to_acuama(
+    caplog: Any,
+) -> None:
+    """Certificate chain error on Acuama retries with Sectigo intermediate and stays host-scoped."""
+    mocker = AiohttpClientMocker()
+    jwt_tok = make_test_jwt()
+    captured_state: dict[str, str] = {}
+    recorded_calls: list[tuple[str, str, Any]] = []
+
+    async def login_cb(method: str, url: URL, data: Any) -> AiohttpClientMockResponse:
+        captured_state["state"] = data["oauthState"]
+        return _mock_resp(
+            "POST",
+            str(url),
+            status=200,
+            json={"redirect_url": "/webapi/api/UsuariosOnline/authorize?req=1"},
+            headers={"Set-Cookie": "ov_idp_session=sess-tls; Path=/"},
+        )
+
+    async def authorize_cb(method: str, url: URL, data: Any) -> AiohttpClientMockResponse:
+        return _mock_resp(
+            "GET",
+            str(url),
+            status=302,
+            headers={
+                "Location": (
+                    "https://portalciudadano.emmasa.elliotcloud.com/callback"
+                    f"?code=tls-code&state={captured_state['state']}"
+                )
+            },
+        )
+
+    mocker.post(
+        f"{ACUAMA_API_BASE}/UsuariosOnline/Login?explotacionCodigo=Emmasa",
+        side_effect=login_cb,
+    )
+    mocker.get(
+        f"{ACUAMA_API_BASE}/UsuariosOnline/authorize?req=1",
+        side_effect=authorize_cb,
+    )
+    mocker.post(
+        f"{ACUAMA_API_BASE}/UsuariosOnline/token",
+        status=200,
+        json={"access_token": jwt_tok, "refresh_token": "rt-tls", "expires_in": 7200},
+    )
+    mocker.post(f"{PORTAL_API_BASE}/auth/load", status=204)
+
+    async with mocker.create_session(asyncio.get_running_loop()) as session:
+        original_request = session.request
+        first_acuama_failed = False
+
+        def tracked_request(method: str, url: str, **kwargs: Any) -> Any:
+            nonlocal first_acuama_failed
+            ssl_arg = kwargs.get("ssl")
+            recorded_calls.append((method, url, ssl_arg))
+            if ACUAMA_HOST in url and ssl_arg is None and not first_acuama_failed:
+                first_acuama_failed = True
+                raise _make_cert_error(ACUAMA_HOST)
+            kwargs.pop("ssl", None)
+            return original_request(method, url, **kwargs)
+
+        session.request = tracked_request  # type: ignore[method-assign]
+        client = EmmasaApiClient(session, MOCK_USERNAME, MOCK_PASSWORD)
+        assert client.using_acuama_tls_fallback is False
+
+        tokens = await client.async_authenticate()
+
+    assert tokens.access_token == jwt_tok
+    assert client.using_acuama_tls_fallback is True
+
+    # 1st Login attempt used default ssl=None and failed; retry + authorize hop + token used SSLContext;
+    # Portal /auth/load stayed on default ssl=None.
+    assert len(recorded_calls) == 5
+    assert recorded_calls[0][2] is None
+    assert isinstance(recorded_calls[1][2], ssl.SSLContext)
+    assert isinstance(recorded_calls[2][2], ssl.SSLContext)
+    assert isinstance(recorded_calls[3][2], ssl.SSLContext)
+    assert recorded_calls[1][2] is recorded_calls[2][2] is recorded_calls[3][2]
+    assert PORTAL_API_BASE in recorded_calls[4][1]
+    assert recorded_calls[4][2] is None
+
+    warning_records = [
+        rec
+        for rec in caplog.records
+        if rec.name == "custom_components.emmasa.api.client" and ACUAMA_HOST in rec.message
+    ]
+    assert len(warning_records) == 1
+
+
+async def test_acuama_tls_fallback_propagates_persistent_and_non_acuama_cert_errors() -> None:
+    """Persistent Acuama cert errors and non-Acuama cert errors still raise EmmasaConnectionError."""
+    mocker = AiohttpClientMocker()
+    async with mocker.create_session(asyncio.get_running_loop()) as session:
+        acuama_attempts: list[Any] = []
+
+        def always_fail_cert(method: str, url: str, **kwargs: Any) -> Any:
+            acuama_attempts.append(kwargs.get("ssl"))
+            raise _make_cert_error(ACUAMA_HOST)
+
+        session.request = always_fail_cert  # type: ignore[method-assign]
+        client = EmmasaApiClient(session, MOCK_USERNAME, MOCK_PASSWORD)
+        with pytest.raises(EmmasaConnectionError, match="CERTIFICATE_VERIFY_FAILED"):
+            await client.async_authenticate()
+        # First call tried default (None), then retried once with SSLContext
+        assert len(acuama_attempts) == 2
+        assert acuama_attempts[0] is None
+        assert isinstance(acuama_attempts[1], ssl.SSLContext)
+
+        # Subsequent call uses cached SSLContext directly without a redundant retry
+        with pytest.raises(EmmasaConnectionError, match="CERTIFICATE_VERIFY_FAILED"):
+            await client.async_authenticate()
+        assert len(acuama_attempts) == 3
+        assert isinstance(acuama_attempts[2], ssl.SSLContext)
+
+    # Non-Acuama host certificate errors never activate or retry with Acuama's intermediate CA
+    mocker2 = AiohttpClientMocker()
+    async with mocker2.create_session(asyncio.get_running_loop()) as session:
+        portal_attempts: list[Any] = []
+
+        def fail_portal_cert(method: str, url: str, **kwargs: Any) -> Any:
+            portal_attempts.append(kwargs.get("ssl"))
+            raise _make_cert_error("portalciudadano.emmasa.elliotcloud.com")
+
+        session.request = fail_portal_cert  # type: ignore[method-assign]
+        client2 = EmmasaApiClient(
+            session,
+            MOCK_USERNAME,
+            MOCK_PASSWORD,
+            access_token=make_test_jwt(),
+            expires_at=time.time() + 3600,
+        )
+        with pytest.raises(EmmasaConnectionError, match="CERTIFICATE_VERIFY_FAILED"):
+            await client2.async_ensure_authenticated()
+        assert portal_attempts == [None]
+        assert client2.using_acuama_tls_fallback is False
+

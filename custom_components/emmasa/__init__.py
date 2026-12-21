@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 
 from homeassistant.config_entries import ConfigEntry
@@ -19,6 +20,7 @@ from .api import (
 from .const import CONF_REFRESH_TOKEN, DOMAIN
 from .coordinator import EmmasaDataUpdateCoordinator
 
+_LOGGER = logging.getLogger(__name__)
 PLATFORMS: list[Platform] = [Platform.SENSOR, Platform.BINARY_SENSOR]
 
 
@@ -60,9 +62,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: EmmasaConfigEntry) -> bo
             translation_key="auth_failed",
         ) from err
     except EmmasaConnectionError as err:
+        _LOGGER.warning("Unable to connect to EMMASA during setup: %s", err)
         raise ConfigEntryNotReady(
             translation_domain=DOMAIN,
             translation_key="cannot_connect",
+            translation_placeholders={"error": str(err)},
         ) from err
 
     coordinator = EmmasaDataUpdateCoordinator(hass, entry, client)

@@ -83,8 +83,9 @@ async def test_setup_connection_error_retries(
     hass: HomeAssistant,
     mock_config_entry: MockConfigEntry,
     mock_emmasa_client: MagicMock,
+    caplog: Any,
 ) -> None:
-    """EmmasaConnectionError during setup marks entry as SETUP_RETRY."""
+    """EmmasaConnectionError during setup marks entry as SETUP_RETRY and logs the reason."""
     mock_emmasa_client.async_ensure_authenticated.side_effect = EmmasaConnectionError("timeout")
     mock_config_entry.add_to_hass(hass)
 
@@ -92,3 +93,7 @@ async def test_setup_connection_error_retries(
     await hass.async_block_till_done()
 
     assert mock_config_entry.state is ConfigEntryState.SETUP_RETRY
+    assert any(
+        record.name == "custom_components.emmasa" and "timeout" in record.message
+        for record in caplog.records
+    )

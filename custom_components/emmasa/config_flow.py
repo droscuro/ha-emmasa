@@ -156,7 +156,8 @@ class EmmasaConfigFlow(ConfigFlow, domain=DOMAIN):
                 errors["base"] = "password_change_required"
             except EmmasaAuthError:
                 errors["base"] = "invalid_auth"
-            except EmmasaConnectionError:
+            except EmmasaConnectionError as err:
+                _LOGGER.warning("Unable to connect to EMMASA during configuration: %s", err)
                 errors["base"] = "cannot_connect"
             except Exception:
                 _LOGGER.exception("Unexpected error validating EMMASA credentials")
@@ -256,7 +257,8 @@ class EmmasaConfigFlow(ConfigFlow, domain=DOMAIN):
                 errors["base"] = "password_change_required"
             except EmmasaAuthError:
                 errors["base"] = "invalid_auth"
-            except EmmasaConnectionError:
+            except EmmasaConnectionError as err:
+                _LOGGER.warning("Unable to connect to EMMASA during reauthentication: %s", err)
                 errors["base"] = "cannot_connect"
             except Exception:
                 _LOGGER.exception("Unexpected error during EMMASA reauthentication")
@@ -315,7 +317,8 @@ class EmmasaConfigFlow(ConfigFlow, domain=DOMAIN):
                 errors["base"] = "password_change_required"
             except EmmasaAuthError:
                 errors["base"] = "invalid_auth"
-            except EmmasaConnectionError:
+            except EmmasaConnectionError as err:
+                _LOGGER.warning("Unable to connect to EMMASA during reconfiguration: %s", err)
                 errors["base"] = "cannot_connect"
             except Exception:
                 _LOGGER.exception("Unexpected error during EMMASA reconfiguration")

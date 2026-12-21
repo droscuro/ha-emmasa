@@ -8,8 +8,10 @@ import hashlib
 import json
 import logging
 import secrets
+import ssl
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from http.cookies import SimpleCookie
 from typing import Any
@@ -20,6 +22,7 @@ import aiohttp
 
 from .const import (
     ACUAMA_API_BASE,
+    ACUAMA_HOST,
     API_VERSION,
     DEFAULT_GRAFANA_DATASOURCE_TYPE,
     DEFAULT_GRAFANA_DATASOURCE_UID,
@@ -62,6 +65,7 @@ from .queries import (
     build_latest_meter_reading_query,
     validate_contract_uuid,
 )
+from .tls import build_acuama_ssl_context
 
 _LOGGER = logging.getLogger(__name__)
 _REQUEST_TIMEOUT = aiohttp.ClientTimeout(total=30)
@@ -245,6 +249,7 @@ class EmmasaApiClient:
         )
         self._grafana_session: GrafanaSession | None = None
         self._bff_loaded_for_token: str | None = None
+        self._acuama_ssl_context: ssl.SSLContext | None = None
         self._auth_lock = asyncio.Lock()
         self._grafana_lock = asyncio.Lock()
 
@@ -262,6 +267,53 @@ class EmmasaApiClient:
     def datasource_uid(self) -> str:
         """Return the active Grafana PostgreSQL datasource UID."""
         return self._datasource_uid
+
+    @property
+    def using_acuama_tls_fallback(self) -> bool:
+        """Return True when the Acuama intermediate CA TLS fallback has been activated."""
+        return self._acuama_ssl_context is not None
+
+    @staticmethod
+    def _is_acuama_url(url: str) -> bool:
+        """Return True when url targets the Sacyr Acuama IdP host over HTTPS."""
+        parsed = urlparse(url)
+        return parsed.scheme == "https" and parsed.hostname == ACUAMA_HOST
+
+    async def _async_get_acuama_ssl_context(self) -> ssl.SSLContext:
+        """Lazily build and cache the strict Acuama SSLContext in a worker thread."""
+        if self._acuama_ssl_context is None:
+            self._acuama_ssl_context = await asyncio.to_thread(build_acuama_ssl_context)
+        return self._acuama_ssl_context
+
+    @asynccontextmanager
+    async def _open_request(
+        self,
+        method: str,
+        url: str,
+        **kwargs: Any,
+    ) -> AsyncIterator[aiohttp.ClientResponse]:
+        """Open an aiohttp request with automatic Acuama intermediate CA fallback."""
+        is_acuama = self._is_acuama_url(url)
+        if is_acuama and self._acuama_ssl_context is not None:
+            kwargs["ssl"] = self._acuama_ssl_context
+
+        try:
+            async with self._session.request(method, url, **kwargs) as resp:
+                yield resp
+                return
+        except aiohttp.ClientConnectorCertificateError as err:
+            if not is_acuama or "ssl" in kwargs:
+                raise
+            _LOGGER.warning(
+                "TLS certificate chain verification failed for %s (%s); "
+                "retrying with bundled Sectigo DV R36 intermediate CA",
+                ACUAMA_HOST,
+                err,
+            )
+            kwargs["ssl"] = await self._async_get_acuama_ssl_context()
+
+        async with self._session.request(method, url, **kwargs) as resp:
+            yield resp
 
     def _acuama_headers(self, *, json_body: bool = False) -> dict[str, str]:
         headers = {
@@ -308,7 +360,7 @@ class EmmasaApiClient:
     ) -> tuple[int, Any, dict[str, str]]:
         """Execute an HTTP request and decode JSON safely."""
         try:
-            async with self._session.request(
+            async with self._open_request(
                 method,
                 url,
                 headers=headers,
@@ -420,16 +472,17 @@ class EmmasaApiClient:
         if not code:
             # Follow Acuama authorize hop carrying explicit ov_idp_session cookie
             cookie_header = "; ".join(f"{k}={v}" for k, v in cookies.items())
-            next_url = urljoin("https://acuamaemmasa.sacyr.com/", redirect_url)
+            next_url = urljoin(f"https://{ACUAMA_HOST}/", redirect_url)
             for _ in range(5):
                 parsed = urlparse(next_url)
-                if parsed.scheme != "https" or parsed.netloc != "acuamaemmasa.sacyr.com":
+                if parsed.scheme != "https" or parsed.netloc != ACUAMA_HOST:
                     break
                 hop_headers = self._acuama_headers()
                 if cookie_header:
                     hop_headers["Cookie"] = cookie_header
                 try:
-                    async with self._session.get(
+                    async with self._open_request(
+                        "GET",
                         next_url,
                         headers=hop_headers,
                         allow_redirects=False,

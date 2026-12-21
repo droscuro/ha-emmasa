@@ -112,7 +112,7 @@
       "message": "Error de autenticación con EMMASA. Vuelve a autenticar la integración."
     },
     "cannot_connect": {
-      "message": "No se pudo contactar con los servidores de EMMASA durante el inicio."
+      "message": "No se pudo contactar con los servidores de EMMASA durante el inicio: {error}"
     },
     "contract_not_found": {
       "message": "El contrato de suministro de EMMASA configurado no se encontró en esta cuenta."

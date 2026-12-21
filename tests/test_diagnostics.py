@@ -64,3 +64,4 @@ async def test_diagnostics_redacts_all_pii_and_secrets(
     assert diag["coordinator"]["contracts"][0]["learned_arrival_utc"] is None
     assert diag["coordinator"]["contracts"][0]["arrival_samples_count"] == 0
     assert diag["client"]["datasource_uid"] == "dfn7f7nyfsuf4a"
+    assert diag["client"]["using_acuama_tls_fallback"] is False

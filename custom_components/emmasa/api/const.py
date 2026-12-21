@@ -5,7 +5,8 @@ from __future__ import annotations
 from typing import Final
 
 # API Endpoints
-ACUAMA_API_BASE: Final = "https://acuamaemmasa.sacyr.com/webapi/api"
+ACUAMA_HOST: Final = "acuamaemmasa.sacyr.com"
+ACUAMA_API_BASE: Final = f"https://{ACUAMA_HOST}/webapi/api"
 PORTAL_BASE: Final = "https://portalciudadano.emmasa.elliotcloud.com"
 PORTAL_API_BASE: Final = f"{PORTAL_BASE}/api"
 GRAFANA_BASE: Final = f"{PORTAL_BASE}/grafana"
